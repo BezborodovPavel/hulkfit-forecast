@@ -34,6 +34,7 @@ from fastapi.templating import Jinja2Templates
 
 import queries
 import calculator as calc
+import calibration
 import ai_helpers as ai
 import kaiten
 import settings_store
@@ -228,64 +229,49 @@ async def _build_context(target_month: date, refresh: bool = False) -> dict[str,
 
     log.info("Building forecast for %s", target_month)
 
-    # Параллельные запросы к 1С (6 штук)
-    base, churn_pool, sales, pt_rows, avg_check, pt_consumption = await queries.fetch_all(target_month, cfg)
+    # Параллельные запросы к 1С (5 штук), затем ставки продления из калибровки (кэш/seed, при
+    # нехватке — помесячные запросы Q_STRUCT)
+    base, types_history, sales, pt_rows, pt_consumption = await queries.fetch_all(target_month, cfg)
+    rates, calibration_info = await calibration.get_rates(target_month, cfg["cards"])
 
     m = target_month.month
     month_name = calc.MONTH_NAMES_RU[m]
 
-    # Предварительный расчёт для AI (без AI-коррекций)
-    comp_a_prelim = calc.calc_component_a(base, m, avg_check.get("Продление") or None)
-    comp_b_prelim = calc.calc_component_b(churn_pool, target_month)
-    depts_prelim = calc.calc_other_depts(sales, target_month, dept_cards)
-    pt_prelim = calc.calc_pt_buffer(pt_rows, consumption=pt_consumption)
-
-    fitness_avg = depts_prelim.get(dept_fitness, 0)
-    fitness_prelim = calc.calc_fitness_seasonal(fitness_avg, m, pt_prelim["runway"])
-    depts_prelim[dept_fitness] = fitness_prelim
-
-    # Сезонный коэффициент на прочие отделы (согласовано с build_forecast)
-    _s = calc.SEASON_COEFF_A[m]
-    for _d in list(depts_prelim.keys()):
-        if _d != dept_fitness:
-            depts_prelim[_d] = round(depts_prelim[_d] * _s, 1)
-
-    comp_c_k = calc.COMP_V_BASELINE[m]
-    total_prelim = (
-        comp_a_prelim["revenue_k"] + comp_b_prelim["revenue_k"] + comp_c_k
-        + sum(depts_prelim.values())
+    # Расчёт без ИИ-пояснений — они только комментируют числа, не меняют их
+    prelim = calc.build_forecast(
+        target_month=target_month,
+        base=base,
+        rates=rates,
+        calibration=calibration_info,
+        types_history=types_history,
+        sales=sales,
+        pt_rows=pt_rows,
+        ai_results={},
+        pt_consumption=pt_consumption,
+        dept_cards=dept_cards,
+        dept_fitness=dept_fitness,
     )
 
     # AI-анализ (синхронный, не блокирует основной поток надолго — ~3-5 сек)
     ai_results = await asyncio.get_event_loop().run_in_executor(
         None,
         lambda: ai.run_ai_analysis(
-            avg_check=avg_check,
-            comp_a_data={**comp_a_prelim, "base": base},
-            comp_b_data=comp_b_prelim,
-            comp_c_k=comp_c_k,
-            depts=depts_prelim,
-            pt=pt_prelim,
+            comp_a_data=prelim["comp_a"],
+            comp_b_data=prelim["comp_b"],
+            comp_c_k=prelim["comp_c"]["revenue_k"],
+            depts=prelim["depts"],
+            pt=prelim["pt"],
             month=m,
             month_name=month_name,
-            total_k=total_prelim,
+            total_k=prelim["total_k"],
             dept_fitness=dept_fitness,
         )
     )
 
-    # Финальный расчёт (с AI-коррекциями)
-    forecast_data = calc.build_forecast(
-        target_month=target_month,
-        base=base,
-        churn_pool=churn_pool,
-        sales=sales,
-        pt_rows=pt_rows,
-        avg_check=avg_check,
-        ai_results=ai_results,
-        pt_consumption=pt_consumption,
-        dept_cards=dept_cards,
-        dept_fitness=dept_fitness,
-    )
+    forecast_data = dict(prelim)
+    forecast_data["comp_a"] = {**prelim["comp_a"], "retention_note": ai_results.get("retention_note")}
+    forecast_data["risks"] = ai_results.get("risks")
+    forecast_data["ai_comment"] = ai_results.get("comment")
     forecast_data["settings"] = {k: cfg[k] for k in settings_store.KINDS} | {"source": cfg["source"]}
 
     month_key = target_month.strftime("%Y-%m")

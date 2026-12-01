@@ -153,7 +153,12 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
       <thead><tr><th>Группа</th><th class="num">Истекает</th><th>Продлят</th><th class="num">Карт</th><th class="num">Тыс. ₽</th></tr></thead>
       <tbody>
       {% set chk = forecast.comp_a.avg_check %}
-      {% for cat, label, lvl in [("А","А — визит за 7 дней",""),("В","В — 8–14 дней","mid"),("С","С — 15+ дней","low"),("Никогда","Не посещали","low")] %}
+      {% if forecast.method %}
+        {% set cats = [("А","А — визит за 7 дней",""),("В","В — 8–14 дней","mid"),("С","С — 15–30 дней","low"),("D","D — 31–90 дней","low"),("Н","Без визитов 90 дней","low")] %}
+      {% else %}
+        {% set cats = [("А","А — визит за 7 дней",""),("В","В — 8–14 дней","mid"),("С","С — 15+ дней","low"),("Никогда","Не посещали","low")] %}
+      {% endif %}
+      {% for cat, label, lvl in cats %}
       {% set cnt = forecast.comp_a.base[cat] %}
       {% set ren = forecast.comp_a.renewals_by_cat[cat] %}
       {% set ret_pct = (ren / cnt * 100) if cnt > 0 else 0 %}
@@ -176,12 +181,21 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
         <td class="num accent">{{ forecast.comp_a.revenue_k|num }}</td>
       </tr></tfoot>
     </table></div>
+    {% if forecast.method %}
+    {% set cal = forecast.comp_a.calibration %}
     <div class="card-foot">
-      Средний чек: <strong>{{ forecast.comp_a.avg_check|num }} ₽</strong>
-      {% if forecast.comp_a.check_deviation_pct > 5 %}(отклонение {{ forecast.comp_a.check_deviation_pct|num(1) }} % от константы){% endif %}
+      Давность визита — на дату расчёта. Средний чек продления за 3 мес.: <strong>{{ forecast.comp_a.avg_check|num }} ₽</strong>
+      · Доля продлений по группам — факт за {{ cal.months|length }} закрытых мес.
+      ({{ cal.months[0]|period }} – {{ cal.months[-1]|period }}, {{ cal.cards_total|num }} карт){% if cal.source == "fallback" %} · <b>ЧЕК</b> калибровка недоступна, взяты запасные ставки{% endif %}
+    </div>
+    {% else %}
+    <div class="card-foot">
+      Средний чек: <strong>{{ forecast.comp_a.avg_check|num }} ₽</strong>
+      {% if forecast.comp_a.check_deviation_pct > 5 %}(отклонение {{ forecast.comp_a.check_deviation_pct|num(1) }} % от константы){% endif %}
       · Сезонный коэффициент: {{ forecast.season_coeff|num(2) }}
     </div>
-    {% if forecast.comp_a.check_note %}<div class="note"><b>Чек</b>{{ forecast.comp_a.check_note|rutext }}</div>{% endif %}
+    {% if forecast.comp_a.check_note %}<div class="note"><b>Чек</b>{{ forecast.comp_a.check_note|rutext }}</div>{% endif %}
+    {% endif %}
     {% if forecast.comp_a.retention_note %}<div class="note"><b>Продления</b>{{ forecast.comp_a.retention_note|rutext }}</div>{% endif %}
   </div>
 
@@ -189,6 +203,18 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
     <div class="card-title">Компонент Б — реактивация
       <span class="badge">{{ forecast.comp_b.revenue_k|num }} тыс. ₽</span>
     </div>
+    {% if forecast.method %}
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>Факт</th>{% for row in forecast.comp_b.history %}<th class="num">{{ row.label }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      <tr><td>Возобновлений</td>{% for row in forecast.comp_b.history %}<td class="num{% if row.skipped %} muted{% endif %}">{{ row.value|num }}</td>{% endfor %}</tr>
+      </tbody>
+    </table></div>
+    <div class="card-foot">
+      Среднее за 12 мес.: <strong>{{ forecast.comp_b.mean_cards|num(1) }}</strong> карт
+      × средний чек возобновления за 3 мес. <strong>{{ forecast.comp_b.avg_check|num }} ₽</strong>
+    </div>
+    {% else %}
     <div class="tbl-wrap"><table class="tbl">
       <thead><tr><th>Ушли N мес. назад</th><th class="num">Пул, чел.</th><th class="num">Возврат, %</th><th class="num">Вернётся</th></tr></thead>
       <tbody>
@@ -225,6 +251,7 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
       Средний чек реактивации: <strong>8 933 ₽</strong> · Среднемесячный отток: {{ forecast.comp_b.avg_monthly_churn }} чел.
     </div>
     {% if forecast.comp_b.pool_note %}<div class="note"><b>Пул</b>{{ forecast.comp_b.pool_note|rutext }}</div>{% endif %}
+    {% endif %}
   </div>
 </div>
 
@@ -232,8 +259,19 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
   <div class="card">
     <div class="card-title">Компонент В — новые <span class="badge">{{ forecast.comp_c.revenue_k|num }} тыс. ₽</span></div>
     <div class="big-num">{{ forecast.comp_c.revenue_k|num }}</div>
-    <div class="big-unit">тыс. ₽ — базовый ориентир месяца {{ forecast.target_month.split('-')[1]|int }}</div>
+    {% if forecast.method %}
+    <div class="big-unit">тыс. ₽ — среднее за 12 мес. по факту продаж новых карт</div>
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>Факт, тыс. ₽</th>{% for row in forecast.comp_c.history %}<th class="num">{{ row.label }}</th>{% endfor %}</tr></thead>
+      <tbody><tr><td>Новые</td>{% for row in forecast.comp_c.history %}<td class="num{% if row.skipped %} muted{% endif %}">{{ row.value|num }}</td>{% endfor %}</tr></tbody>
+    </table></div>
+    {% if forecast.other_cards and forecast.other_cards.revenue_k > 0 %}
+    <div class="card-foot">Прочие карты вне сегмента (разовые, детские): <strong>{{ forecast.other_cards.revenue_k|num }} тыс. ₽</strong> — среднее за {{ forecast.other_cards.months }} мес., входят в итог карт.</div>
+    {% endif %}
+    {% else %}
+    <div class="big-unit">тыс. ₽ — базовый ориентир месяца {{ forecast.target_month.split('-')[1]|int }}</div>
     <div class="note quiet"><b>Справка</b>Ориентир из модели, уточняется по продажам первых 7–10 дней месяца.</div>
+    {% endif %}
   </div>
 
   <div class="card">

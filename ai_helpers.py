@@ -65,29 +65,13 @@ def _ai_call(system: str, user: str, max_tokens: int = 350) -> dict | None:
 
 # ── AI-функции ────────────────────────────────────────────────────────────────
 
-def ai_explain_check_deviation(actual: float, expected: float, month: int) -> str | None:
-    result = _ai_call(
-        system="Ты аналитик фитнес-клуба Hulk Fit (Нижний Тагил). Отвечай строго JSON на русском языке, без английских терминов: вместо retention пиши «доля продлений».",
-        user=(
-            f"Средний чек продления клубной карты за последние 90 дней: {actual:.0f} руб. "
-            f"Историческая константа модели: {expected:.0f} руб. "
-            f"Отклонение {(actual - expected) / expected * 100:.1f}%, месяц прогноза: {month}. "
-            "Объясни причину (1-2 предложения) и дай рекомендацию. "
-            'JSON: {"explanation": "...", "recommendation": "..."}'
-        ),
-    )
-    if result:
-        return result.get("explanation", "") + " " + result.get("recommendation", "")
-    return None
-
-
 def ai_explain_retention(renewal_rate: float, base: dict, month: int) -> str | None:
     result = _ai_call(
         system="Ты аналитик фитнес-клуба Hulk Fit. Отвечай строго JSON на русском языке, без английских терминов: вместо retention пиши «доля продлений».",
         user=(
-            f"Прогнозная доля продлений клубных карт: {renewal_rate * 100:.1f}% "
-            f"(норма 28-35%), месяц: {month}. "
-            f"База: А={base['А']}, В={base['В']}, С={base['С']}, Никогда={base['Никогда']}. "
+            f"Прогнозная доля продлений клубных карт, истекающих в месяце: {renewal_rate * 100:.1f}% "
+            f"(обычно 40-60%), месяц: {month}. "
+            f"База по давности последнего визита на дату расчёта: {_base_str(base)}. "
             "Объясни возможную причину аномалии (1-2 предложения). "
             'JSON: {"explanation": "..."}'
         ),
@@ -97,21 +81,9 @@ def ai_explain_retention(renewal_rate: float, base: dict, month: int) -> str | N
     return None
 
 
-def ai_decide_pool_adjustment(pool_size: int, avg_monthly: float) -> float:
-    result = _ai_call(
-        system="Ты финансовый аналитик. Отвечай строго JSON.",
-        user=(
-            f"Пул ушедших клиентов 13-24 месяца назад: {pool_size} чел. "
-            f"Среднемесячный отток (последние 12 мес.): {avg_monthly:.0f} чел. "
-            f"Пул в {pool_size / (avg_monthly * 12):.1f}× больше 12-месячной нормы. "
-            "Это аномалия — массовые истечения годовых карт летом 2024. "
-            "Нужен ли понижающий коэффициент 0.5 к этому пулу? "
-            'JSON: {"apply_adjustment": true, "coefficient": 0.5, "reason": "..."}'
-        ),
-    )
-    if result:
-        return float(result.get("coefficient", 1.0))
-    return 1.0
+def _base_str(base: dict) -> str:
+    labels = {"А": "до 7 дн.", "В": "8–14 дн.", "С": "15–30 дн.", "D": "31–90 дн.", "Н": "без визитов 90 дн."}
+    return ", ".join(f"{labels.get(c, c)}: {n}" for c, n in base.items())
 
 
 def ai_generate_risks(
@@ -130,7 +102,7 @@ def ai_generate_risks(
             f"Данные прогноза на месяц {month}:\n"
             f"- Итого прогноз: {total_k:.0f} тыс. руб.\n"
             f"- Компонент А (продления): {comp_a_k:.0f} тыс., доля продлений {renewal_rate*100:.1f}%\n"
-            f"  (А:{base['А']}, В:{base['В']}, С:{base['С']}, Никогда:{base['Никогда']})\n"
+            f"  (давность последнего визита: {_base_str(base)})\n"
             f"- Компонент Б (реактивация): {comp_b_k:.0f} тыс.\n"
             f"- Компонент В (новые): {comp_c_k:.0f} тыс.\n"
             f"- Фитнес-услуги: {fitness_k:.0f} тыс., ПТ runway {runway:.1f} мес.\n"
@@ -168,8 +140,12 @@ def ai_generate_comment(
 
 # ── Оркестрация всех AI-вызовов ───────────────────────────────────────────────
 
+# Доля продлений истекающих карт вне этого диапазона — просим ИИ объяснить (бэктест 2025-06..2026-11: 0,35–0,71)
+RENEWAL_RATE_LOW = 0.35
+RENEWAL_RATE_HIGH = 0.70
+
+
 def run_ai_analysis(
-    avg_check: dict[str, float],
     comp_a_data: dict,
     comp_b_data: dict,
     comp_c_k: float,
@@ -184,30 +160,14 @@ def run_ai_analysis(
     Запускает AI-анализ последовательно.
     Возвращает словарь с результатами (None = AI не вызывался/ошибка).
     """
-    from calculator import AVG_RENEWAL_PRICE, AVG_CHECK_DEVIATION_AI, RENEWAL_RATE_LOW, RENEWAL_RATE_HIGH
-
     results: dict[str, Any] = {}
 
-    # 1. Проверка среднего чека
-    actual_check = avg_check.get("Продление", 0)
-    const_check = AVG_RENEWAL_PRICE["А"]
-    if actual_check > 0:
-        deviation = abs(actual_check - const_check) / const_check
-        if deviation > AVG_CHECK_DEVIATION_AI:
-            results["check_note"] = ai_explain_check_deviation(actual_check, const_check, month)
-
-    # 2. Проверка retention
+    # 1. Доля продлений вне обычного диапазона
     renewal_rate = comp_a_data.get("renewal_rate", 0)
     if renewal_rate > 0 and not (RENEWAL_RATE_LOW <= renewal_rate <= RENEWAL_RATE_HIGH):
         results["retention_note"] = ai_explain_retention(renewal_rate, comp_a_data["base"], month)
 
-    # 3. Корректировка пула 13-24m
-    # Аномалия лето 2024 — детерминированная: всегда применяем коэф. 0.5
-    if comp_b_data.get("pool_anomaly"):
-        results["pool_coefficient"] = 0.5
-        results["pool_note"] = "Коэффициент 0,5: аномальный пул (массовые истечения годовых карт лето 2024)"
-
-    # 4. Риски
+    # 2. Риски
     risks = ai_generate_risks(
         comp_a_k=comp_a_data.get("revenue_k", 0),
         comp_b_k=comp_b_data.get("revenue_k", 0),
@@ -221,7 +181,7 @@ def run_ai_analysis(
     )
     results["risks"] = risks
 
-    # 5. Итоговый комментарий
+    # 3. Итоговый комментарий
     results["comment"] = ai_generate_comment(
         total_k=total_k,
         comp_a_k=comp_a_data.get("revenue_k", 0),
