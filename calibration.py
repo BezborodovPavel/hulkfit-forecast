@@ -27,6 +27,8 @@ import calculator as calc
 log = logging.getLogger("calibration")
 
 DATA_DIR = Path(os.environ.get("FORECAST_DATA_DIR", "/app/data")) / "calibration"
+# Входит в ключ кэша: менять при правке Q_STRUCT, порогов давности или окна продления
+CALIB_VERSION = "2026-12a"
 
 
 def _month_add(d: date, months: int) -> date:
@@ -41,7 +43,7 @@ def _month_add(d: date, months: int) -> date:
 
 def _cache_dir(cards: list[str]) -> Path:
     import hashlib
-    key = hashlib.sha1(json.dumps(sorted(cards), ensure_ascii=False).encode()).hexdigest()[:12]
+    key = hashlib.sha1(json.dumps([CALIB_VERSION, sorted(cards)], ensure_ascii=False).encode()).hexdigest()[:12]
     return DATA_DIR / key
 
 
@@ -85,7 +87,12 @@ async def get_rates(target_month: date, cards: list[str], today: date | None = N
             except Exception as e:
                 log.warning("calibration cache read failed %s: %s", p, e)
         try:
-            data[k] = await _fetch_month(k, cards)
+            month = await _fetch_month(k, cards)
+            if sum(int(v[0]) for v in month.values()) == 0:
+                # пустой ответ за закрытый месяц — не данные, а сбой; в кэш не пишем
+                log.error("calibration fetch for %s returned no cards, skipping", k)
+                continue
+            data[k] = month
             fetched.append(k)
             cache.mkdir(parents=True, exist_ok=True)
             tmp = p.with_suffix(".tmp")
@@ -100,8 +107,15 @@ async def get_rates(target_month: date, cards: list[str], today: date | None = N
             if c in agg:
                 agg[c][0] += int(v[0]); agg[c][1] += int(v[1])
 
+    keys = sorted(data.keys())
+    label = ""
+    if keys:
+        y1, m1 = (int(x) for x in keys[0].split("-")); y2, m2 = (int(x) for x in keys[-1].split("-"))
+        label = f"01.{m1:02d}.{y1} — {monthrange(y2, m2)[1]:02d}.{m2:02d}.{y2}"
     info: dict[str, Any] = {
-        "months": sorted(data.keys()),
+        "months": keys,
+        "label": label,
+        "complete": len(data) == len(months),
         "requested": months,
         "fetched": fetched,
         "cards_total": sum(v[0] for v in agg.values()),
@@ -124,6 +138,7 @@ if __name__ == "__main__":  # прогрев кэша: python -m calibration [YY
     import settings_store
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    queries.set_mcp_url(os.environ.get("MCP_1C_URL", "https://mcp1c.hulk.fit/mcp/"))
     if len(sys.argv) > 1:
         y, m = (int(x) for x in sys.argv[1].split("-"))
         target = date(y, m, 1)
@@ -131,7 +146,7 @@ if __name__ == "__main__":  # прогрев кэша: python -m calibration [YY
         target = date.today().replace(day=1)
     cfg = settings_store.load()
     rates, info = asyncio.run(get_rates(target, cfg["cards"]))
-    print(f"{info['source']}: {len(info['months'])} мес. ({', '.join(info['months'])}), "
+    print(f"{info['source']}: {len(info['months'])} из {len(info['requested'])} мес. ({', '.join(info['months'])}), "
           f"{info['cards_total']} карт, догружено {len(info['fetched'])}")
     for c, r in rates.items():
         print(f"  {c}: {r:.3f}  ({info['sample'][c]['renewed']}/{info['sample'][c]['cards']})")

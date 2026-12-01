@@ -28,6 +28,8 @@
 
 .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:16px;}
 .grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:16px;}
+.grid-2>.card,.grid-3>.card{min-width:0;}  /* иначе широкие таблицы раздвигают треки, .tbl-wrap не прокручивается */
+.tbl-hist th{white-space:nowrap;}
 .card-foot{margin-top:12px;font-size:12px;color:var(--text-muted);}
 .card-foot strong{color:var(--text);}
 
@@ -184,10 +186,11 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
     {% if forecast.method %}
     {% set cal = forecast.comp_a.calibration %}
     <div class="card-foot">
-      Давность визита — на дату расчёта. Средний чек продления за 3 мес.: <strong>{{ forecast.comp_a.avg_check|num }} ₽</strong>
-      · Доля продлений по группам — факт за {{ cal.months|length }} закрытых мес.
-      ({{ cal.months[0]|period }} – {{ cal.months[-1]|period }}, {{ cal.cards_total|num }} карт){% if cal.source == "fallback" %} · <b>ЧЕК</b> калибровка недоступна, взяты запасные ставки{% endif %}
+      Давность визита — на 1-е число месяца. Средний чек продления за 3 мес.: <strong>{{ forecast.comp_a.avg_check|num }} ₽</strong>
+      {% if cal.months %}· Доля продлений по группам — факт за {{ cal.months|length }} закрытых мес. ({{ cal.label }}, выборка {{ cal.cards_total|num }} карт){% endif %}
     </div>
+    {% if cal.source == "fallback" %}<div class="note"><b>Чек</b>Калибровка ставок недоступна — взяты запасные ставки. Снимок месяца не сохранён.</div>
+    {% elif not cal.complete %}<div class="note"><b>Чек</b>Калибровка неполная: {{ cal.months|length }} из {{ cal.requested|length }} мес. Снимок месяца не сохранён, пересчитайте позже.</div>{% endif %}
     {% else %}
     <div class="card-foot">
       Средний чек: <strong>{{ forecast.comp_a.avg_check|num }} ₽</strong>
@@ -204,15 +207,15 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
       <span class="badge">{{ forecast.comp_b.revenue_k|num }} тыс. ₽</span>
     </div>
     {% if forecast.method %}
-    <div class="tbl-wrap"><table class="tbl">
+    <div class="tbl-wrap"><table class="tbl tbl-hist">
       <thead><tr><th>Факт</th>{% for row in forecast.comp_b.history %}<th class="num">{{ row.label }}</th>{% endfor %}</tr></thead>
       <tbody>
-      <tr><td>Возобновлений</td>{% for row in forecast.comp_b.history %}<td class="num{% if row.skipped %} muted{% endif %}">{{ row.value|num }}</td>{% endfor %}</tr>
+      <tr><td>Реактиваций</td>{% for row in forecast.comp_b.history %}<td class="num{% if row.skipped %} muted{% endif %}">{{ row.value|num }}</td>{% endfor %}</tr>
       </tbody>
     </table></div>
     <div class="card-foot">
       Среднее за 12 мес.: <strong>{{ forecast.comp_b.mean_cards|num(1) }}</strong> карт
-      × средний чек возобновления за 3 мес. <strong>{{ forecast.comp_b.avg_check|num }} ₽</strong>
+      × средний чек реактивации за 3 мес. <strong>{{ forecast.comp_b.avg_check|num }} ₽</strong>
     </div>
     {% else %}
     <div class="tbl-wrap"><table class="tbl">
@@ -261,12 +264,12 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
     <div class="big-num">{{ forecast.comp_c.revenue_k|num }}</div>
     {% if forecast.method %}
     <div class="big-unit">тыс. ₽ — среднее за 12 мес. по факту продаж новых карт</div>
-    <div class="tbl-wrap"><table class="tbl">
+    <div class="tbl-wrap"><table class="tbl tbl-hist">
       <thead><tr><th>Факт, тыс. ₽</th>{% for row in forecast.comp_c.history %}<th class="num">{{ row.label }}</th>{% endfor %}</tr></thead>
       <tbody><tr><td>Новые</td>{% for row in forecast.comp_c.history %}<td class="num{% if row.skipped %} muted{% endif %}">{{ row.value|num }}</td>{% endfor %}</tr></tbody>
     </table></div>
     {% if forecast.other_cards and forecast.other_cards.revenue_k > 0 %}
-    <div class="card-foot">Прочие карты вне сегмента (разовые, детские): <strong>{{ forecast.other_cards.revenue_k|num }} тыс. ₽</strong> — среднее за {{ forecast.other_cards.months }} мес., входят в итог карт.</div>
+    <div class="card-foot">Прочие карты вне сегмента (разовые, детские): <strong>{{ forecast.other_cards.revenue_k|num }} тыс. ₽</strong> — среднее за {{ forecast.other_cards.months }} мес., входят в итог карт.</div>
     {% endif %}
     {% else %}
     <div class="big-unit">тыс. ₽ — базовый ориентир месяца {{ forecast.target_month.split('-')[1]|int }}</div>

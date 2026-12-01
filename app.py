@@ -276,9 +276,13 @@ async def _build_context(target_month: date, refresh: bool = False) -> dict[str,
 
     month_key = target_month.strftime("%Y-%m")
 
-    # Снимок: сохраняем первый успешный расчёт месяца, дальше не трогаем
-    if forecast_data.get("other_total_k", 0) > 0:
+    # Снимок: сохраняем первый успешный расчёт месяца, дальше не трогаем.
+    # Неполная калибровка ставок (сбой части Q_STRUCT) снимок не замораживает — ждём полной.
+    if forecast_data.get("other_total_k", 0) > 0 and calibration_info.get("complete"):
         storage.save_if_absent(month_key, forecast_data)
+    elif not calibration_info.get("complete"):
+        log.warning("Snapshot for %s not saved: calibration incomplete (%s of %s months)",
+                    month_key, len(calibration_info.get("months", [])), len(calibration_info.get("requested", [])))
 
     ctx = {
         "forecast": forecast_data,

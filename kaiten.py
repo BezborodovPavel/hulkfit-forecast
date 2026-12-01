@@ -85,8 +85,10 @@ def build_description(forecast: dict[str, Any], uplift_pct: float = 0.0) -> str:
         f"({forecast['comp_a']['total_renewals']} чел. из {forecast['comp_a']['total_expiring']} истекающих, "
         f"retention {forecast['comp_a']['renewal_rate'] * 100:.1f}%)",
         f"- Реактивация: {_fmt(forecast['comp_b']['revenue_k'] * k)} тыс. ₽ "
-        f"({forecast['comp_b']['total_returns']} чел.)",
+        f"({round(forecast['comp_b']['total_returns'])} чел.)",
         f"- Новые клиенты: {_fmt(forecast['comp_c']['revenue_k'] * k)} тыс. ₽",
+    ] + ([f"- Прочие карты вне сегмента: {_fmt(forecast['other_cards']['revenue_k'] * k)} тыс. ₽"]
+         if forecast.get("other_cards", {}).get("revenue_k", 0) > 0 else []) + [
         "",
     ]
 
