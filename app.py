@@ -338,10 +338,10 @@ async def _archive_context(month_key: str) -> dict[str, Any] | None:
     legacy = bool(fact) and not data.get("fact_saved_at")
 
     # До FACT_FINAL_DAY следующего месяца факт в снимок не пишется: в 1С ещё висят
-    # продажи без оплаты (брони), их снимают на 8-е сутки. Показываем свежий факт
-    # из 1С с пометкой «предварительно»; сохранённый ранее факт в этот период не доверяем.
+    # продажи без оплаты (брони), их снимают на 8-е сутки, и факт карт потом снижается.
+    # Показываем свежий факт из 1С с пометкой «предварительно»; сохранённый ранее факт в этот период не доверяем.
     if not final or not fact or legacy:
-        cache_key = f"fact:{month_key}"
+        cache_key = f"fact:{month_key}:{int(final)}"
         fetched = _cache_get(cache_key)
         if fetched is None:
             try:
@@ -359,14 +359,15 @@ async def _archive_context(month_key: str) -> dict[str, Any] | None:
                 storage.save_fact(month_key, fetched)
             else:
                 preliminary = True
-        elif fact and not final:
-            preliminary = True  # запасной вариант: старый факт, но тоже с бронями
+        elif fact:
+            preliminary = True  # 1С не ответила: показываем старый факт (с бронями), но с пометкой
 
     if fact:
         forecast["fact_rows"] = _fact_rows(forecast, fact)
         forecast["fact_total_k"] = fact.get("total_k", 0)
         forecast["fact_preliminary"] = preliminary
-        forecast["fact_final_date"] = storage.fact_final_date(month_key).strftime("%d.%m.%Y")
+        if not final:
+            forecast["fact_final_date"] = storage.fact_final_date(month_key).strftime("%d.%m.%Y")
 
     y, m = (int(x) for x in month_key.split("-"))
     return {

@@ -321,7 +321,7 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
 <div class="section-heading"><span>План против факта</span></div>
 <div class="card">
   {% if forecast.fact_preliminary %}
-  <div class="note"><b>Предварительно</b>Продажи без оплаты (брони) ещё не сняты в 1С, факт карт завышен на 10–15 %. Окончательный факт зафиксируется {{ forecast.fact_final_date }}.</div>
+  <div class="note"><b>Предварительно</b>Продажи без оплаты (брони) ещё могут быть сняты в 1С, факт карт может снизиться.{% if forecast.fact_final_date %} Окончательный факт зафиксируется {{ forecast.fact_final_date }}.{% endif %}</div>
   {% endif %}
   <div class="tbl-wrap"><table class="tbl">
     <thead><tr><th>Направление</th><th class="num">План, тыс. ₽</th><th class="num">Факт, тыс. ₽</th><th class="num">Отклонение</th></tr></thead>
