@@ -73,12 +73,29 @@ def list_months() -> list[str]:
     return sorted(p.stem for p in DATA_DIR.glob("*.json"))
 
 
+# Факт месяца фиксируется не раньше этого дня следующего месяца: продажи без оплаты
+# (брони) снимаются в 1С на 8-е сутки, до этого факт карт завышен на 10–15 %.
+FACT_FINAL_DAY = 10
+
+
+def fact_final_date(month_key: str) -> date:
+    """Дата, с которой факт месяца считается окончательным."""
+    y, m = (int(x) for x in month_key.split("-"))
+    y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return date(y, m, FACT_FINAL_DAY)
+
+
+def fact_is_final(month_key: str, today: date | None = None) -> bool:
+    return (today or date.today()) >= fact_final_date(month_key)
+
+
 def save_fact(month_key: str, fact: dict[str, Any]) -> None:
-    """Дописывает факт в уже сохранённый снимок (прогноз не трогает)."""
+    """Дописывает окончательный факт в уже сохранённый снимок (прогноз не трогает)."""
     data = load(month_key)
     if not data:
         return
     data["fact"] = fact
+    data["fact_saved_at"] = datetime.now().strftime("%d.%m.%Y %H:%M")
     try:
         tmp = _path(month_key).with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
