@@ -109,7 +109,7 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
     <label for="upliftInput">Надбавка, %</label>
     <input type="number" id="upliftInput" class="field kaiten-uplift" value="0" min="-50" max="100" step="1"
            title="Надбавка к прогнозу в процентах, применяется ко всем направлениям">
-    <button type="button" id="kaitenBtn" class="btn ghost" onclick="createKaitenCard()">Карточка в Kaiten</button>
+    <button type="button" id="kaitenBtn" class="btn ghost" onclick="createKaitenCard()">Карточка в {{ task_system }}</button>
   </span>
   <span id="kaitenResult" class="kaiten-result"></span>
 </div>
@@ -359,7 +359,7 @@ tr.anomaly td{background:rgba(var(--accent-rgb),.06);}
 {% endif %}
 
 {% if forecast.ai_comment %}
-<div class="section-heading"><span>Комментарий для карточки Kaiten</span></div>
+<div class="section-heading"><span>Комментарий для карточки {{ task_system }}</span></div>
 <div class="ai-comment">{{ forecast.ai_comment|rutext }}</div>
 {% endif %}
 {% endblock %}
@@ -415,7 +415,7 @@ buildChart();
 
 // ── Карточка плана в Kaiten ──
 const KAITEN_MONTH = '{{ current_month }}';
-let kaitenLabel = 'Карточка в Kaiten';
+let kaitenLabel = 'Карточка в {{ task_system }}';
 
 function kaitenLink(prefix, data) {
   const out = document.getElementById('kaitenResult');

@@ -53,6 +53,8 @@ queries.set_mcp_url(MCP_URL)
 
 app = FastAPI(title="Hulk Fit Forecast", docs_url=None, redoc_url=None)
 templates = Jinja2Templates(directory="templates")
+# Надписи кнопки и блока комментария — по той системе задач, куда уйдёт карточка
+templates.env.globals["task_system"] = kaiten._system()["name"]
 
 NBSP = "\u00a0"
 
