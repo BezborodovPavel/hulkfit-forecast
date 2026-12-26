@@ -16,6 +16,7 @@ import os
 from calendar import monthrange
 from datetime import date
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -29,6 +30,23 @@ COLUMN_ID = int(os.environ.get("KAITEN_FORECAST_COLUMN_ID", 2355695))
 OWNER_ID = int(os.environ.get("KAITEN_FORECAST_OWNER_ID", 510026))
 
 CARD_BASE_URL = "https://hulk.kaiten.ru"
+
+
+def _system() -> dict[str, str]:
+    """Куда писать. Задана любая из HULTASK_* — нужны обе и Kaiten не подставляется."""
+    base = os.environ.get("HULTASK_BASE_URL", "").strip().rstrip("/")
+    token = os.environ.get("HULTASK_TOKEN", "").strip()
+    if not base and not token:
+        return {"name": "Kaiten", "api": API_URL, "token": API_TOKEN, "link": CARD_BASE_URL,
+                "need": "KAITEN_API_TOKEN не задан в .env"}
+    parts = urlsplit(base)
+    local = parts.hostname in ("127.0.0.1", "localhost")
+    if not token or not parts.hostname or parts.path or "kaiten" in parts.hostname \
+            or parts.scheme != "https" and not (local and parts.scheme == "http"):
+        return {"name": "Hultask", "api": "", "token": "", "link": "",
+                "need": "нужны обе настройки: HULTASK_BASE_URL (https://… без пути) и HULTASK_TOKEN"}
+    link = os.environ.get("HULTASK_LINK_URL", "").strip().rstrip("/") or base
+    return {"name": "Hultask", "api": f"{base}/api/latest", "token": token, "link": f"{link}/cards", "need": ""}
 DASHBOARD_URL = "https://dashboard.hulk.fit"
 
 
@@ -112,32 +130,39 @@ def _due_date(target_month: str) -> str:
     return f"{date(y, m, last).isoformat()}T18:00:00.000Z"
 
 
-def _headers() -> dict[str, str]:
+def _headers(system: dict[str, str]) -> dict[str, str]:
     return {
-        "Authorization": f"Bearer {API_TOKEN}",
+        "Authorization": f"Bearer {system['token']}",
         "Content-Type": "application/json",
     }
 
 
 async def _find_card_id(client: httpx.AsyncClient, title: str) -> int | None:
     """Ищет активную карточку с точно таким заголовком на доске."""
-    r = await client.get(
-        f"{API_URL}/cards",
-        headers=_headers(),
-        params={"board_id": BOARD_ID, "condition": 1, "limit": 100},
-    )
-    r.raise_for_status()
-    for card in r.json() or []:
-        if (card.get("title") or "").strip() == title:
-            return card.get("id")
+    system = _system()
+    # Обе системы отдают не больше 100 за раз: листаем, пока страница полная.
+    for page in range(50):
+        r = await client.get(
+            f"{system['api']}/cards",
+            headers=_headers(system),
+            params={"board_id": BOARD_ID, "condition": 1, "limit": 100, "offset": page * 100},
+        )
+        r.raise_for_status()
+        cards = r.json() or []
+        for card in cards:
+            if (card.get("title") or "").strip() == title:
+                return card.get("id")
+        if len(cards) < 100:
+            break
     return None
 
 
 async def find(target_month: str) -> dict[str, Any]:
     """Проверяет, есть ли уже карточка плана на месяц. {ok, exists, id, url, title}."""
     title = title_for_month(target_month)
-    if not API_TOKEN:
-        return {"ok": False, "exists": False, "error": "KAITEN_API_TOKEN не задан в .env"}
+    system = _system()
+    if not system["token"]:
+        return {"ok": False, "exists": False, "error": system["need"]}
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             card_id = await _find_card_id(client, title)
@@ -151,15 +176,16 @@ async def find(target_month: str) -> dict[str, Any]:
         "ok": True,
         "exists": True,
         "id": card_id,
-        "url": f"{CARD_BASE_URL}/{card_id}",
+        "url": f"{system['link']}/{card_id}",
         "title": title,
     }
 
 
 async def publish(forecast: dict[str, Any], uplift_pct: float = 0.0) -> dict[str, Any]:
     """Создаёт или обновляет карточку плана. Возвращает {ok, id, url, updated}."""
-    if not API_TOKEN:
-        return {"ok": False, "error": "KAITEN_API_TOKEN не задан в .env"}
+    system = _system()
+    if not system["token"]:
+        return {"ok": False, "error": system["need"]}
 
     title = build_title(forecast)
     description = build_description(forecast, uplift_pct)
@@ -182,8 +208,8 @@ async def publish(forecast: dict[str, Any], uplift_pct: float = 0.0) -> dict[str
         try:
             if existing_id:
                 r = await client.patch(
-                    f"{API_URL}/cards/{existing_id}",
-                    headers=_headers(),
+                    f"{system['api']}/cards/{existing_id}",
+                    headers=_headers(system),
                     json={"description": description, "due_date": payload["due_date"]},
                 )
                 r.raise_for_status()
@@ -191,8 +217,8 @@ async def publish(forecast: dict[str, Any], uplift_pct: float = 0.0) -> dict[str
                 updated = True
             else:
                 r = await client.post(
-                    f"{API_URL}/cards",
-                    headers=_headers(),
+                    f"{system['api']}/cards",
+                    headers=_headers(system),
                     json={**payload, "board_id": BOARD_ID, "column_id": COLUMN_ID},
                 )
                 r.raise_for_status()
@@ -200,7 +226,7 @@ async def publish(forecast: dict[str, Any], uplift_pct: float = 0.0) -> dict[str
                 updated = False
         except httpx.HTTPStatusError as e:
             log.error("Kaiten API %s: %s", e.response.status_code, e.response.text[:400])
-            return {"ok": False, "error": f"Kaiten API {e.response.status_code}: {e.response.text[:200]}"}
+            return {"ok": False, "error": f"{system['name']} API {e.response.status_code}: {e.response.text[:200]}"}
         except Exception as e:
             log.error("Kaiten API error: %s", e)
             return {"ok": False, "error": str(e)}
@@ -208,7 +234,49 @@ async def publish(forecast: dict[str, Any], uplift_pct: float = 0.0) -> dict[str
     return {
         "ok": True,
         "id": card_id,
-        "url": f"{CARD_BASE_URL}/{card_id}",
+        "url": f"{system['link']}/{card_id}",
         "updated": updated,
         "title": title,
     }
+
+
+async def probe(expect: str = "") -> int:
+    """Проверка перед переключением: `python kaiten.py [--expect-hultask]`. Карточек не создаёт;
+    в Hultask проверяет право записи, отправляя одной карточке её же название."""
+    system = _system()
+    print(f"система задач: {system['name']} {system['api']}")
+    if expect and system["name"] != expect:
+        print("ВНИМАНИЕ: HULTASK_BASE_URL и HULTASK_TOKEN не заданы — пишет в Kaiten.")
+        return 1
+    if not system["token"]:
+        print(f"ошибка: {system['need']}")
+        return 1
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            me = await client.get(f"{system['api']}/users/current", headers=_headers(system))
+            me.raise_for_status()
+            print(f"токен пользователя: {me.json().get('id')} {me.json().get('full_name')}")
+            r = await client.get(f"{system['api']}/cards", headers=_headers(system),
+                                 params={"board_id": BOARD_ID, "condition": 1, "limit": 1})
+            r.raise_for_status()
+            cards = r.json()
+            print(f"доска {BOARD_ID}: читается, колонка {COLUMN_ID}, владелец карточки {OWNER_ID}")
+            if system["name"] == "Hultask":
+                if not cards:
+                    print("право записи: не проверено, на доске нет карточек")
+                    return 1
+                w = await client.patch(f"{system['api']}/cards/{cards[0]['id']}", headers=_headers(system),
+                                       json={"title": cards[0]["title"]})
+                w.raise_for_status()
+                print("право записи: есть")
+    except httpx.HTTPError as e:
+        print(f"ошибка: {e}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    import asyncio
+    import sys
+
+    sys.exit(asyncio.run(probe("Hultask" if "--expect-hultask" in sys.argv else "")))
