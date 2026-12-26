@@ -55,6 +55,8 @@ class System(unittest.TestCase):
 
         def handler(req):
             seen.append(req.method)
+            if "/users/" in req.url.path:
+                return httpx.Response(200, json={"id": 510026, "activated": True})
             return httpx.Response(502)
 
         real = httpx.AsyncClient
@@ -64,7 +66,8 @@ class System(unittest.TestCase):
                                   lambda **kw: real(transport=httpx.MockTransport(handler), **kw)):
             result = asyncio.run(kaiten.publish(forecast))
         self.assertFalse(result["ok"])
-        self.assertEqual(seen, ["GET"])
+        self.assertIn("не удалось проверить, есть ли карточка", result["error"])
+        self.assertEqual(seen, ["GET", "GET"])
 
     def run_publish(self, env, owner_active):
         seen = []
