@@ -66,6 +66,39 @@ class System(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(seen, ["GET"])
 
+    def run_publish(self, env, owner_active):
+        seen = []
+
+        def handler(req):
+            seen.append(req.method)
+            if "/users/" in req.url.path:
+                return httpx.Response(200, json={"id": 510026, "activated": owner_active})
+            return httpx.Response(200, json=[] if req.method == "GET" else {"id": 7})
+
+        real = httpx.AsyncClient
+        forecast = {"target_month": "2027-01", "target_month_display": "Январь 2027"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(kaiten, "build_description", lambda *a: "т"), \
+                mock.patch.object(kaiten.httpx, "AsyncClient",
+                                  lambda **kw: real(transport=httpx.MockTransport(handler), **kw)):
+            return asyncio.run(kaiten.publish(forecast)), seen
+
+    def test_publish_refuses_deactivated_owner(self):
+        result, seen = self.run_publish(HULTASK, owner_active=False)
+        self.assertFalse(result["ok"])
+        self.assertIn("KAITEN_FORECAST_OWNER_ID", result["error"])
+        self.assertEqual(seen, ["GET"])
+
+    def test_publish_with_active_owner(self):
+        result, seen = self.run_publish(HULTASK, owner_active=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(seen, ["GET", "GET", "POST"])
+
+    def test_publish_in_kaiten_does_not_ask_about_owner(self):
+        with mock.patch.object(kaiten, "API_TOKEN", "k"):
+            result, seen = self.run_publish({}, owner_active=False)
+        self.assertTrue(result["ok"])
+        self.assertEqual(seen, ["GET", "POST"])
+
     def test_half_configured_sends_nothing(self):
         code, seen = self.run_probe({"HULTASK_BASE_URL": HULTASK["HULTASK_BASE_URL"]})
         self.assertEqual((code, seen), (1, []))

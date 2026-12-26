@@ -137,6 +137,15 @@ def _headers(system: dict[str, str]) -> dict[str, str]:
     }
 
 
+async def _owner_error(client: httpx.AsyncClient, system: dict[str, str]) -> str:
+    """Hultask не примет отключённого владельца: причина отказа или пустая строка."""
+    u = await client.get(f"{system['api']}/users/{OWNER_ID}", headers=_headers(system))
+    if u.status_code == 200 and u.json().get("activated"):
+        return ""
+    return (f"владелец карточки {OWNER_ID} в Hultask отключён или не виден. "
+            "Задайте действующего в KAITEN_FORECAST_OWNER_ID.")
+
+
 async def _find_card_id(client: httpx.AsyncClient, title: str) -> int | None:
     """Ищет активную карточку с точно таким заголовком на доске."""
     system = _system()
@@ -191,6 +200,15 @@ async def publish(forecast: dict[str, Any], uplift_pct: float = 0.0) -> dict[str
     description = build_description(forecast, uplift_pct)
 
     async with httpx.AsyncClient(timeout=20.0) as client:
+        if system["name"] == "Hultask":
+            try:
+                refusal = await _owner_error(client, system)
+            except Exception as e:
+                refusal = f"не удалось проверить владельца карточки ({e})"
+            if refusal:
+                log.error("Hultask: %s", refusal)
+                return {"ok": False, "error": f"Hultask: {refusal}"}
+
         # 1. Ищем существующую карточку с тем же заголовком на доске. Не смогли поискать —
         # не создаём: иначе при сбое на доске появится вторая карточка месяца.
         try:
@@ -264,10 +282,9 @@ async def probe(expect: str = "") -> int:
             cards = r.json()
             print(f"доска {BOARD_ID}: читается, колонка {COLUMN_ID}, владелец карточки {OWNER_ID}")
             if system["name"] == "Hultask":
-                u = await client.get(f"{system['api']}/users/{OWNER_ID}", headers=_headers(system))
-                if u.status_code != 200 or not u.json().get("activated"):
-                    print(f"ошибка: владелец карточки {OWNER_ID} в Hultask отключён или не виден — новая карточка "
-                          "не создастся. Задайте действующего в KAITEN_FORECAST_OWNER_ID.")
+                refusal = await _owner_error(client, system)
+                if refusal:
+                    print(f"ошибка: {refusal}")
                     return 1
                 if not cards:
                     print("право записи: не проверено, на доске нет карточек")
